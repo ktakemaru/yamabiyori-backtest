@@ -5,6 +5,7 @@
 
 - アメダス: JST 日ごとに 24 正時が揃っているか、観測所ごとの要素欠損 (null) 数
 - 予報スナップショット: UTC 日ごとに 4 スロット × 2 モデルが揃っているか
+  (抜けには、Single Runs で補った写し (別物) があるか・補えないかを添える。補っても抜けとして数える)
 - アンサンブル (系統3): UTC 日ごとに 00Z ランのメンバー生値と本体確信度の 2 ファイルが揃っているか
   (00Z ENS は 09Z 頃公開なので、当日分は 15Z 以降にだけ期待する)
 直近 (実行時刻から SLOT_DELAY+数時間) はまだ取れていなくて正常なので、猶予として除外する。
@@ -20,7 +21,7 @@ from pathlib import Path
 from . import config
 from .collect_amedas import JST, OBS_DIR, load_day
 from .collect_forecast_snapshot import SLOT_DELAY_HOURS, SLOT_HOURS, SNAPSHOT_DIR, slot_for
-from . import collect_ensemble, plugin_confidence_snapshot
+from . import backfill_forecast_snapshot, collect_ensemble, plugin_confidence_snapshot
 
 ENSEMBLE_EXPECT_AFTER_HOUR = 15   # 00Z ENS の公開 (約 09Z) + ジョブ 2 回分の猶予
 
@@ -67,30 +68,56 @@ def check_amedas(days: int, now: datetime, obs_dir: Path = OBS_DIR) -> tuple[lis
     return lines, problems
 
 
-def check_snapshots(days: int, now: datetime, snapshot_dir: Path = SNAPSHOT_DIR) -> tuple[list[str], list[str]]:
-    lines, problems = [], []
+def _snapshot_slots(days: int, now: datetime, snapshot_dir: Path = SNAPSHOT_DIR) -> list[tuple[datetime, str, bool]] | None:
+    """期待するスロット × モデルと、写しがあるか。写しが 1 つも無ければ None。"""
     last_slot = slot_for(now)
     first_slot = last_slot - timedelta(days=days)
     existing = sorted(snapshot_dir.rglob("*.json.gz")) if snapshot_dir.exists() else []
     if not existing:
-        return ["  (no snapshots yet)"], ["snapshots: no data files"]
+        return None
     p0 = existing[0]   # <YYYY-MM-DD>/<HH>Z_<model>.json.gz、ソート順で最古
     earliest = datetime.strptime(f"{p0.parent.name}T{p0.name[:2]}", "%Y-%m-%dT%H").replace(tzinfo=timezone.utc)
     first_slot = max(first_slot, earliest)
     slot = first_slot
-    by_day: dict[str, list[str]] = {}
+    out = []
     while slot <= last_slot:
         for model in config.MODELS:
             p = snapshot_dir / f"{slot:%Y-%m-%d}" / f"{slot:%H}Z_{model}.json.gz"
-            if p.exists():
-                by_day.setdefault(f"{slot:%Y-%m-%d}", []).append(f"{slot:%H}Z/{model}")
-            else:
-                problems.append(f"snapshot missing {slot:%Y-%m-%d} {slot:%H}Z {model}")
-                by_day.setdefault(f"{slot:%Y-%m-%d}", []).append(f"{slot:%H}Z/{model}:MISSING")
+            out.append((slot, model, p.exists()))
         slot += timedelta(hours=SLOT_HOURS)
+    return out
+
+
+def missing_snapshot_slots(days: int, now: datetime, snapshot_dir: Path = SNAPSHOT_DIR) -> list[tuple[datetime, str]]:
+    """check_snapshots が「抜け」とする (スロット, モデル)。補い (backfill_forecast_snapshot) の対象選びにも使う。"""
+    return [(s, m) for s, m, ok in (_snapshot_slots(days, now, snapshot_dir) or []) if not ok]
+
+
+def check_snapshots(days: int, now: datetime, snapshot_dir: Path = SNAPSHOT_DIR,
+                    backfill_dir: Path = backfill_forecast_snapshot.BACKFILL_DIR) -> tuple[list[str], list[str]]:
+    """抜けは、補った写し (Single Runs、別物) があっても抜けとして数える (problems と終了コードは補いの前と同じ)。
+    表示にだけ印を添える: MISSING[backfilled] = 補った / MISSING[unavailable] = 補えない (ラン無し) /
+    MISSING[pending] = まだ補っていない。"""
+    lines, problems = [], []
+    slots = _snapshot_slots(days, now, snapshot_dir)
+    if slots is None:
+        return ["  (no snapshots yet)"], ["snapshots: no data files"]
+    by_day: dict[str, list[str]] = {}
+    tally = {"backfilled": 0, "unavailable": 0, "pending": 0}
+    for slot, model, ok in slots:
+        if ok:
+            by_day.setdefault(f"{slot:%Y-%m-%d}", []).append(f"{slot:%H}Z/{model}")
+        else:
+            problems.append(f"snapshot missing {slot:%Y-%m-%d} {slot:%H}Z {model}")
+            st = backfill_forecast_snapshot.status(slot, model, backfill_dir)
+            tally[st] += 1
+            by_day.setdefault(f"{slot:%Y-%m-%d}", []).append(f"{slot:%H}Z/{model}:MISSING[{st}]")
     for d, items in sorted(by_day.items()):
-        ok = sum(1 for i in items if not i.endswith("MISSING"))
-        lines.append(f"  {d}: {ok}/{len(items)}  " + " ".join(i for i in items if i.endswith("MISSING")))
+        ok = sum(1 for i in items if ":MISSING" not in i)
+        lines.append(f"  {d}: {ok}/{len(items)}  " + " ".join(i for i in items if ":MISSING" in i))
+    if sum(tally.values()):
+        lines.append(f"  missing snapshots: backfilled {tally['backfilled']} (Single Runs, separate files), "
+                     f"unavailable {tally['unavailable']}, pending {tally['pending']}  -- all still counted as gaps")
     return lines, problems
 
 

@@ -2,18 +2,24 @@ name: collect
 
 # 系統1 (アメダス実況, 毎正時の map JSON)、系統2 (Forecast API スナップショット, 6時間スロット)、
 # 系統3 (ECMWF アンサンブル全メンバー + 本体の確信度スコア, 00Z ランのみ = 日次) を
-# 3時間ごとに1つのジョブで収集し、データをコミットする。
-# - 系統3 はメタデータの最新ランが 00Z で未保存のときだけ取る (00Z ENS は 09Z 頃公開 → 09:20 or 12:20 のジョブが取る)。
+# 1時間ごとに1つのジョブで収集し、データをコミットする。
+# - 1時間ごと (2026-12 から; それまでは 3 時間ごと): GitHub の定期実行が混雑で落とされる回が多く
+#   (2026-10 から減り、12/1 からは 1 日 1 回ほど)、起動の機会を増やすため。各系統は取得済みのものを取らない作りなので、
+#   起動が増えても Open-Meteo への予報リクエストは増えない (増えるのはメタデータと JMA の latest_time.txt だけ)。
+# - 系統3 はメタデータの最新ランが 00Z で未保存のときだけ取る (00Z ENS の公開は記録上 10:38〜13:20Z → 公開後の毎時のジョブが取る)。
 #   本体 (ktakemaru/yamabiyori main) は読み取り専用で checkout し、ライブラリとして import するだけ (push しない)。
-# - cron は数分〜数十分遅れる前提: アメダスは保持窓 (約8日) 内の未取得分を毎回全部取るので遅れても埋まる。
-#   スナップショットは「実行時刻-3h を含む 6h スロット」を取るので、遅れてもスロットは変わらない。
+# - cron は数分〜数十分遅れる・落とされる前提: アメダスは保持窓 (約8日) 内の未取得分を毎回全部取るので遅れても埋まる。
+#   スナップショットは「実行時刻-3h を含む 6h スロット」を取るので、遅れてもスロットは変わらない (1 スロットに最大 6 回の機会)。
+#   取り損ねたスロットは、Single Runs API の同じ初期時刻のランで「別物として」補う
+#   (data/snapshots/forecast_backfill/、評価には使わない。check_collection では抜けのまま数える)。
 # - 同一時刻の二重取得なし (取得済みファイルはスキップ)。
-# - データコミットが 3 時間ごとに発生するので、public リポジトリの「60日間コミット無しで schedule 停止」に
+# - データコミットが毎時 (アメダス) 発生するので、public リポジトリの「60日間コミット無しで schedule 停止」に
 #   引っかからない。
-# - 負荷: JMA へ約 8 リクエスト/日 (+バックフィル)、Open-Meteo へ 系統2 で 8 + メタ 32、系統3 で 1 + 6 + メタ 8 リクエスト/日。
+# - 負荷 (全回起動した場合): JMA へ map 24 + latest_time 24 リクエスト/日、Open-Meteo へ 系統2 で 8 (+メタ 16)、
+#   系統3 で 1 + 6 (+メタ 48+1)、補いは抜け 1 件あたり Single Runs 1 (上限 4 件/回)。数え方は api-findings §11.5。
 on:
   schedule:
-    - cron: "20 */3 * * *"   # 収集: 00:20, 03:20, ... UTC (正時直後の混雑を避ける)
+    - cron: "20 * * * *"     # 収集: 毎時 20 分 UTC (正時直後の混雑を避ける)
     - cron: "50 0 * * *"     # 欠損チェック: 毎日 00:50 UTC
   workflow_dispatch:
     inputs:
@@ -31,7 +37,7 @@ concurrency:
 
 jobs:
   collect:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 */3 * * *'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 * * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -77,11 +83,19 @@ jobs:
           YAMABIYORI_PLUGIN_DIR: ${{ github.workspace }}/plugin
         run: python -m backtest.plugin_confidence_snapshot --run-hours "${{ inputs.ensemble_run_hours || '0' }}"
 
+      # 抜けた系統2 のスロットを Single Runs で補う (別の置き場、別物)。失敗してもデータのコミットは止めない。
+      # 赤にする条件 (下の Fail の段・check ジョブ) には入れない。
+      - name: Backfill missed forecast snapshots from Single Runs (system 2, separate files)
+        id: backfill
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -m backtest.backfill_forecast_snapshot
+
       - name: Commit data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/obs data/snapshots
+          git add data/obs data/snapshots   # data/snapshots/forecast_backfill (補った写し) も含む
           if git diff --cached --quiet; then
             echo "no new data"
             exit 0
