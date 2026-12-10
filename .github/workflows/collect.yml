@@ -7,6 +7,8 @@ name: collect
 #   (2026-10 から減り、12/1 からは 1 日 1 回ほど)、起動の機会を増やすため。各系統は取得済みのものを取らない作りなので、
 #   起動が増えても Open-Meteo への予報リクエストは増えない (増えるのはメタデータと JMA の latest_time.txt だけ)。
 # - 系統3 はメタデータの最新ランが 00Z で未保存のときだけ取る (00Z ENS の公開は記録上 10:38〜13:20Z → 公開後の毎時のジョブが取る)。
+#   起動がその窓 (約 11〜15Z) に当たらない日が続いた (12/4〜) ため、--fallback-latest で、その日 (UTC) の分が未保存なら
+#   最新の 06/12/18Z を「代わり」として 1 日 1 つ保存する (別物。評価に使うかは未決定。check_collection では 00Z の抜けのまま数える)。
 #   本体 (ktakemaru/yamabiyori main) は読み取り専用で checkout し、ライブラリとして import するだけ (push しない)。
 # - cron は数分〜数十分遅れる・落とされる前提: アメダスは保持窓 (約8日) 内の未取得分を毎回全部取るので遅れても埋まる。
 #   スナップショットは「実行時刻-3h を含む 6h スロット」を取るので、遅れてもスロットは変わらない (1 スロットに最大 6 回の機会)。
@@ -73,7 +75,7 @@ jobs:
       - name: Collect ECMWF ensemble members (system 3)
         id: ensemble
         continue-on-error: true
-        run: python -m backtest.collect_ensemble --run-hours "${{ inputs.ensemble_run_hours || '0' }}"
+        run: python -m backtest.collect_ensemble --run-hours "${{ inputs.ensemble_run_hours || '0' }}" --fallback-latest
 
       - name: Snapshot plugin confidence score (system 3, plugin imported read-only)
         id: confidence
@@ -81,7 +83,7 @@ jobs:
         env:
           TZ: Asia/Tokyo                      # 本体の date.today() を日本時間に揃える
           YAMABIYORI_PLUGIN_DIR: ${{ github.workspace }}/plugin
-        run: python -m backtest.plugin_confidence_snapshot --run-hours "${{ inputs.ensemble_run_hours || '0' }}"
+        run: python -m backtest.plugin_confidence_snapshot --run-hours "${{ inputs.ensemble_run_hours || '0' }}" --fallback-latest
 
       # 抜けた系統2 のスロットを Single Runs で補う (別の置き場、別物)。失敗してもデータのコミットは止めない。
       # 赤にする条件 (下の Fail の段・check ジョブ) には入れない。

@@ -38,6 +38,7 @@ def load_rows(snapshot_dir: Path = SNAPSHOT_DIR) -> pl.DataFrame:
         for s in e["sites"]:
             for day, c in s["confidence_by_day"].items():
                 rows.append({"file": str(p.relative_to(snapshot_dir)), "run_utc": e["run_utc"], "fetched_at": e["fetched_at"],
+                             "fallback": bool(e.get("fallback")),   # 代わりのラン (00Z 以外。評価に使うかは未決定)
                              "plugin_hash": (pid.get("git_hash") or "")[:7], "plugin_hash_full": pid.get("git_hash"),
                              "plugin_dirty": pid.get("git_dirty_tracked"), "plugin_version": pid.get("plugin_version"),
                              "precip_threshold": e.get("plugin_constants", {}).get("ENSEMBLE_PRECIP_WET_THRESHOLD_MM"),

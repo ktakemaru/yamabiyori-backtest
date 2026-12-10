@@ -17,6 +17,9 @@
   - `date.today()` (本体の CONFIDENCE_MIN_DAYS_OUT の基準日はローカル日付。Actions では TZ=Asia/Tokyo で実行)
 
 本体の場所は --plugin-dir か環境変数 YAMABIYORI_PLUGIN_DIR (既定 C:/mountain-weather)。
+
+代わりのラン (--fallback-latest。collect_ensemble と同じ決まり): 最新ランが --run-hours に無いときは、その日 (UTC) の
+確信度の写しがまだ無く、**同じランのメンバー (collect_ensemble) が保存済み**のときだけ、対にして保存する ("fallback": true)。
 """
 import argparse
 import gzip
@@ -33,7 +36,8 @@ from pathlib import Path
 import requests
 
 from . import config
-from .collect_ensemble import ENSEMBLE_URL, RUN_HOURS, fetch_meta, get_with_rate_limit_retry, run_from_meta, save_gz
+from . import collect_ensemble
+from .collect_ensemble import ENSEMBLE_URL, FALLBACK_NOTE, RUN_HOURS, fetch_meta, get_with_rate_limit_retry, run_from_meta, save_gz, saved_run_hours
 
 log = logging.getLogger(__name__)
 
@@ -111,8 +115,19 @@ def snapshot_path(run: datetime, snapshot_dir: Path = SNAPSHOT_DIR) -> Path:
     return snapshot_dir / f"{run:%Y-%m-%d}" / f"{run:%H}Z.json.gz"
 
 
+def fallback_skip_reason(run: datetime, snapshot_dir: Path, ensemble_dir: Path) -> str | None:
+    """代わりのランとして取ってよいか。よければ None。
+    その日 (UTC) の確信度の写しがもうある → skip_fallback_day_done。同じランのメンバーが無い → skip_fallback_unpaired。"""
+    if saved_run_hours(run, snapshot_dir, snapshot_path):
+        return "skip_fallback_day_done"
+    if not collect_ensemble.snapshot_path(run, ensemble_dir).exists():
+        return "skip_fallback_unpaired"
+    return None
+
+
 def snapshot(plugin_dir: Path = DEFAULT_PLUGIN_DIR, sites=None, session: requests.Session = None,
-             snapshot_dir: Path = SNAPSHOT_DIR, run: datetime = None, force: bool = False, run_hours=None) -> dict:
+             snapshot_dir: Path = SNAPSHOT_DIR, run: datetime = None, force: bool = False, run_hours=None,
+             fallback_latest: bool = False, ensemble_dir: Path = None) -> dict:
     session = session or requests.Session()
     sites = sites or config.SITES
     core, detail = load_plugin(plugin_dir)
@@ -120,9 +135,17 @@ def snapshot(plugin_dir: Path = DEFAULT_PLUGIN_DIR, sites=None, session: request
     run = run or run_from_meta(meta)
     if run is None:
         raise RuntimeError(f"metadata unavailable: {meta}")
+    fallback = False
     if run.hour not in (run_hours or RUN_HOURS):
-        log.info("latest run %s not in run_hours; nothing to do", run.isoformat())
-        return {"run_utc": run.isoformat(), "action": "skip_run_hour", "path": None}
+        if not fallback_latest:
+            log.info("latest run %s not in run_hours; nothing to do", run.isoformat())
+            return {"run_utc": run.isoformat(), "action": "skip_run_hour", "path": None}
+        reason = fallback_skip_reason(run, snapshot_dir, ensemble_dir or collect_ensemble.SNAPSHOT_DIR)
+        if reason:
+            log.info("latest run %s not in run_hours; fallback not taken (%s)", run.isoformat(), reason)
+            return {"run_utc": run.isoformat(), "action": reason, "path": None}
+        log.info("latest run %s not in run_hours; members saved and nothing saved for its day -> fallback", run.isoformat())
+        fallback = True
     path = snapshot_path(run, snapshot_dir)
     if path.exists() and not force:
         log.info("skip (exists) %s", path)
@@ -164,9 +187,12 @@ def snapshot(plugin_dir: Path = DEFAULT_PLUGIN_DIR, sites=None, session: request
                              if hasattr(detail, k)},
         "sites": results,
     }
+    if fallback:
+        envelope["fallback"] = True
+        envelope["fallback_note"] = FALLBACK_NOTE
     save_gz(path, envelope)
     log.info("saved %s", path)
-    return {"run_utc": run.isoformat(), "action": "saved", "path": str(path)}
+    return {"run_utc": run.isoformat(), "action": "saved_fallback" if fallback else "saved", "path": str(path)}
 
 
 def main(argv=None):
@@ -175,10 +201,15 @@ def main(argv=None):
     ap.add_argument("--snapshot-dir", type=Path, default=SNAPSHOT_DIR)
     ap.add_argument("--force", action="store_true", help="同じランのファイルがあっても取り直す")
     ap.add_argument("--run-hours", default=",".join(str(h) for h in RUN_HOURS), help="対象ラン初期時刻 (UTC, カンマ区切り; collect_ensemble と揃える)")
+    ap.add_argument("--fallback-latest", action="store_true",
+                    help="最新ランが --run-hours に無くても、その日 (UTC) の分が未保存で同じランのメンバーがあれば、代わりとして保存する")
+    ap.add_argument("--ensemble-dir", type=Path, default=collect_ensemble.SNAPSHOT_DIR,
+                    help="代わりのランを対にするために見るメンバーの置き場 (既定 data/snapshots/ensemble)")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     result = snapshot(plugin_dir=args.plugin_dir, snapshot_dir=args.snapshot_dir, force=args.force,
-                      run_hours=[int(h) for h in args.run_hours.split(",")])
+                      run_hours=[int(h) for h in args.run_hours.split(",")],
+                      fallback_latest=args.fallback_latest, ensemble_dir=args.ensemble_dir)
     print(json.dumps(result, ensure_ascii=False, indent=1))
     return 0
 

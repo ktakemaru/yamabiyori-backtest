@@ -142,7 +142,17 @@ def check_ensemble(days: int, now: datetime, ens_dir: Path = collect_ensemble.SN
             else:
                 items.append(f"{label}:MISSING")
                 problems.append(f"ensemble missing {day:%Y-%m-%d} 00Z {label}")
-        lines.append(f"  {day:%Y-%m-%d} 00Z: " + " ".join(items))
+        line = f"  {day:%Y-%m-%d} 00Z: " + " ".join(items)
+        # 代わりのラン (--fallback-latest) があれば添える。抜けの数え方 (problems) は変えない。
+        fb = {}
+        for label, d, fn in [("members", ens_dir, collect_ensemble.snapshot_path),
+                             ("confidence", conf_dir, plugin_confidence_snapshot.snapshot_path)]:
+            for h in collect_ensemble.saved_run_hours(run, d, fn):
+                if h != 0:
+                    fb.setdefault(h, []).append(label)
+        for h, labels in sorted(fb.items()):
+            line += f"  代わり: {h:02d}Z" + ("" if len(labels) == 2 else f"({' '.join(labels)} only)")
+        lines.append(line)
         day += timedelta(days=1)
     return lines, problems
 
