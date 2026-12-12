@@ -15,7 +15,8 @@ Forecast API と違いラン単位で保存するので、ファイルからリ�
 保存されていなければ、そのラン (06/12/18Z) を「代わり」として保存する (1 日 1 つまで。中身に "fallback": true)。
 00Z はこれまでどおり先に取る。引数なしの動きは変えない。評価に使うかは未決定。
 
-内容: 5 地点 (config.SITES; 唐松岳は本体 MOUNTAINS と座標が 0.01° 違うが 0.25° 格子では同じセル) × VARS × 51 列 × 3 時間刻み (temporal_resolution=native;
+内容: 5 地点 (config.SITES。2026-12-12 に唐松岳・赤岳・安達太良山を本体 MOUNTAINS の座標にそろえた。それより前の唐松岳は
+白馬岳の近くの点だったが、0.25° 格子では新しい点と同じセル。docs/site-coordinates-change-20261212.md) × VARS × 51 列 × 3 時間刻み (temporal_resolution=native;
 ECMWF ENS の時間解像度は 144h まで 3h、以降 6h を Open-Meteo が補間) × 16 日。1 ファイル ≈ 0.65MB (gz)。
 precipitation は native では 3 時間積算 (hourly は 3 等分して 0.1mm 丸め) なので、本体の「毎時 0.1mm 以上」
 判定を厳密に再現するには plugin_confidence_snapshot.py が保存する hourly 生値を使う。
