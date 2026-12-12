@@ -11,20 +11,51 @@ PARQUET_PATH = DATA_DIR / "parquet" / "forecast_long.parquet"
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
 
 # design.md §4。座標は本体 MOUNTAINS (読み取りのみ) の値。
+# 2026-12-12: 唐松岳・赤岳・安達太良山を、本体 main 8695400 (2026-12-12 時点。座標を直したのは b1171e1, 2026-11-18) の
+# m039・m002・m073 の値にそろえた。それより前に取った記録は古い座標 (SITE_COORD_HISTORY)。
+# 古い「唐松岳」(36.7595, 137.7503) は白馬岳の山頂の近く。詳しくは docs/site-coordinates-change-20261212.md。
 SITES = [
-    {"site_id": "karamatsu", "name": "唐松岳", "lat": 36.7595, "lon": 137.7503, "elevation_m": 2696,
+    {"site_id": "karamatsu", "name": "唐松岳", "lat": 36.68723, "lon": 137.75469, "elevation_m": 2696,
      "station_id": "48141", "station_name": "白馬"},
     {"site_id": "fuji", "name": "富士山(剣ヶ峰)", "lat": 35.3606, "lon": 138.7274, "elevation_m": 3776,
      "station_id": "50066", "station_name": "富士山"},
-    {"site_id": "akadake", "name": "八ヶ岳(赤岳)", "lat": 35.9722, "lon": 138.3672, "elevation_m": 2899,
+    {"site_id": "akadake", "name": "八ヶ岳(赤岳)", "lat": 35.97080, "lon": 138.37007, "elevation_m": 2899,
      "station_id": "48571", "station_name": "野辺山"},
     {"site_id": "nikko_shirane", "name": "日光白根山", "lat": 36.7983, "lon": 139.3742, "elevation_m": 2578,
      "station_id": "41166", "station_name": "奥日光"},
     # 八方池は ECMWF 0.25° で唐松岳と同一格子だったため外し (Phase 1 レビュー)、
     # 代わりに最寄りフル要素観測所との距離・標高差が全76座で最小の安達太良山を入れた。
-    {"site_id": "adatara", "name": "安達太良山", "lat": 37.6256, "lon": 140.2864, "elevation_m": 1700,
+    {"site_id": "adatara", "name": "安達太良山", "lat": 37.62112, "lon": 140.28789, "elevation_m": 1700,
      "station_id": "36196", "station_name": "鷲倉"},
 ]
+
+# 検証地点の座標の切り替えの記録 (2026-12-12 追加)。site_id ごとに、古い座標・新しい座標・切り替えた日。
+# switched_on は仮に 2026-12-12 を入れてある。**PR を main に入れた日 (JST) に合わせて利用者が直す。**
+# 注意: 座標は「予報の対象の日」ではなく「取った日」で決まる (後から取り直したもの・補いの写しは新しい座標)。
+# 1 つのファイルの座標は、ファイルの中の site_defs / site / request の latitude・longitude を正とする。
+# 対象は config.SITES の座標で取るもの (予報の写し・補いの写し・アンサンブル・Previous/Single Runs・Historical Forecast)。
+# 確信度の写し (plugin_confidence) は本体 MOUNTAINS の座標で取るので、この履歴に従わない
+# (本体の座標が変わった 2026-11-18 00Z の回から新しい座標。正はファイルの sites[].mountain)。
+SITE_COORD_HISTORY = {
+    "karamatsu": {"old": (36.7595, 137.7503), "new": (36.68723, 137.75469), "switched_on": date(2026, 12, 12),
+                  "note": "古い座標は唐松岳の山頂から北へ約 8km、白馬岳の山頂のすぐ近く。古い記録は白馬岳付近の予報 (比べる相手はアメダス白馬のまま)"},
+    "akadake": {"old": (35.9722, 138.3672), "new": (35.97080, 138.37007), "switched_on": date(2026, 12, 12),
+                "note": "約 300m のずれ"},
+    "adatara": {"old": (37.6256, 140.2864), "new": (37.62112, 140.28789), "switched_on": date(2026, 12, 12),
+                "note": "約 500m のずれ"},
+}
+
+
+def site_coords_on(site_id: str, day: date) -> tuple[float, float]:
+    """その日 (取った日) に収集で使っていた (lat, lon)。切り替えの日の前は古い座標、当日からは新しい座標。
+    履歴の無い地点は、いつも今の SITES の座標。評価のプログラムからはまだ呼ばない (部品だけ)。"""
+    h = SITE_COORD_HISTORY.get(site_id)
+    if h is not None:
+        return h["old"] if day < h["switched_on"] else h["new"]
+    for s in SITES:
+        if s["site_id"] == site_id:
+            return (s["lat"], s["lon"])
+    raise KeyError(site_id)
 
 # Phase 2 で日次収集するアメダス観測所。検証地点のペア + 高標高の参考地点。
 AMEDAS_STATIONS = {
