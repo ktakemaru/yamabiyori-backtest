@@ -9,7 +9,10 @@
 - アンサンブル (系統3): UTC 日ごとに 00Z ランのメンバー生値と本体確信度の 2 ファイルが揃っているか
   (00Z ENS は 09Z 頃公開なので、当日分は 15Z 以降にだけ期待する)
 直近 (実行時刻から SLOT_DELAY+数時間) はまだ取れていなくて正常なので、猶予として除外する。
-欠損があれば終了コード 1。
+抜けは 2 つの区分に分ける (2026-12-13。本人の決定 13 番。本当の故障を見落とさないため):
+- 失敗 (FAIL): 補いも代わりも無い抜け (アメダスの抜け・補えない/まだ補っていないスナップショット・代わりの無い 00Z アンサンブル)
+- 注意 (WARN): 補い済み (Single Runs で補った写しがある) のスナップショット・代わりのラン (--fallback-latest) があるアンサンブル
+抜けとして数えること (problems) は変えない。失敗が 1 つでもあれば終了コード 1、注意だけなら 0。
 """
 import argparse
 import gzip
@@ -24,6 +27,7 @@ from .collect_forecast_snapshot import SLOT_DELAY_HOURS, SLOT_HOURS, SNAPSHOT_DI
 from . import backfill_forecast_snapshot, collect_ensemble, plugin_confidence_snapshot
 
 ENSEMBLE_EXPECT_AFTER_HOUR = 15   # 00Z ENS の公開 (約 09Z) + ジョブ 2 回分の猶予
+FAIL, WARN = "fail", "warn"       # 抜けの区分 (levels に入れる値)
 
 
 def check_amedas(days: int, now: datetime, obs_dir: Path = OBS_DIR) -> tuple[list[str], list[str]]:
@@ -94,10 +98,12 @@ def missing_snapshot_slots(days: int, now: datetime, snapshot_dir: Path = SNAPSH
 
 
 def check_snapshots(days: int, now: datetime, snapshot_dir: Path = SNAPSHOT_DIR,
-                    backfill_dir: Path = backfill_forecast_snapshot.BACKFILL_DIR) -> tuple[list[str], list[str]]:
-    """抜けは、補った写し (Single Runs、別物) があっても抜けとして数える (problems と終了コードは補いの前と同じ)。
-    表示にだけ印を添える: MISSING[backfilled] = 補った / MISSING[unavailable] = 補えない (ラン無し) /
-    MISSING[pending] = まだ補っていない。"""
+                    backfill_dir: Path = backfill_forecast_snapshot.BACKFILL_DIR,
+                    levels: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """抜けは、補った写し (Single Runs、別物) があっても抜けとして数える (problems は補いの前と同じ)。
+    表示に印を添える: MISSING[backfilled] = 補った / MISSING[unavailable] = 補えない (ラン無し) /
+    MISSING[pending] = まだ補っていない。levels (辞書) を渡すと、抜けごとの区分を入れる:
+    補った抜けは注意 (WARN)、補えない・まだ補っていない抜けは失敗 (FAIL)。"""
     lines, problems = [], []
     slots = _snapshot_slots(days, now, snapshot_dir)
     if slots is None:
@@ -108,21 +114,28 @@ def check_snapshots(days: int, now: datetime, snapshot_dir: Path = SNAPSHOT_DIR,
         if ok:
             by_day.setdefault(f"{slot:%Y-%m-%d}", []).append(f"{slot:%H}Z/{model}")
         else:
-            problems.append(f"snapshot missing {slot:%Y-%m-%d} {slot:%H}Z {model}")
+            problem = f"snapshot missing {slot:%Y-%m-%d} {slot:%H}Z {model}"
+            problems.append(problem)
             st = backfill_forecast_snapshot.status(slot, model, backfill_dir)
             tally[st] += 1
+            if levels is not None:
+                levels[problem] = WARN if st == "backfilled" else FAIL
             by_day.setdefault(f"{slot:%Y-%m-%d}", []).append(f"{slot:%H}Z/{model}:MISSING[{st}]")
     for d, items in sorted(by_day.items()):
         ok = sum(1 for i in items if ":MISSING" not in i)
         lines.append(f"  {d}: {ok}/{len(items)}  " + " ".join(i for i in items if ":MISSING" in i))
     if sum(tally.values()):
         lines.append(f"  missing snapshots: backfilled {tally['backfilled']} (Single Runs, separate files), "
-                     f"unavailable {tally['unavailable']}, pending {tally['pending']}  -- all still counted as gaps")
+                     f"unavailable {tally['unavailable']}, pending {tally['pending']}  -- all still counted as gaps "
+                     f"(backfilled = warning, others = failure)")
     return lines, problems
 
 
 def check_ensemble(days: int, now: datetime, ens_dir: Path = collect_ensemble.SNAPSHOT_DIR,
-                   conf_dir: Path = plugin_confidence_snapshot.SNAPSHOT_DIR) -> tuple[list[str], list[str]]:
+                   conf_dir: Path = plugin_confidence_snapshot.SNAPSHOT_DIR,
+                   levels: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
+    """levels (辞書) を渡すと、抜けごとの区分を入れる: その日に同じ種類 (members / confidence) の代わりのラン
+    (06/12/18Z) があれば注意 (WARN)、無ければ失敗 (FAIL)。problems (抜けの数え方) は変えない。"""
     lines, problems = [], []
     last_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
     if now.hour < ENSEMBLE_EXPECT_AFTER_HOUR:
@@ -134,15 +147,6 @@ def check_ensemble(days: int, now: datetime, ens_dir: Path = collect_ensemble.SN
     day = max(last_day - timedelta(days=days - 1), earliest)
     while day <= last_day:
         run = day   # 00Z
-        items = []
-        for label, p in [("members", collect_ensemble.snapshot_path(run, ens_dir)),
-                         ("confidence", plugin_confidence_snapshot.snapshot_path(run, conf_dir))]:
-            if p.exists():
-                items.append(label)
-            else:
-                items.append(f"{label}:MISSING")
-                problems.append(f"ensemble missing {day:%Y-%m-%d} 00Z {label}")
-        line = f"  {day:%Y-%m-%d} 00Z: " + " ".join(items)
         # 代わりのラン (--fallback-latest) があれば添える。抜けの数え方 (problems) は変えない。
         fb = {}
         for label, d, fn in [("members", ens_dir, collect_ensemble.snapshot_path),
@@ -150,6 +154,19 @@ def check_ensemble(days: int, now: datetime, ens_dir: Path = collect_ensemble.SN
             for h in collect_ensemble.saved_run_hours(run, d, fn):
                 if h != 0:
                     fb.setdefault(h, []).append(label)
+        has_fb = {label for labels in fb.values() for label in labels}
+        items = []
+        for label, p in [("members", collect_ensemble.snapshot_path(run, ens_dir)),
+                         ("confidence", plugin_confidence_snapshot.snapshot_path(run, conf_dir))]:
+            if p.exists():
+                items.append(label)
+            else:
+                items.append(f"{label}:MISSING")
+                problem = f"ensemble missing {day:%Y-%m-%d} 00Z {label}"
+                problems.append(problem)
+                if levels is not None:
+                    levels[problem] = WARN if label in has_fb else FAIL
+        line = f"  {day:%Y-%m-%d} 00Z: " + " ".join(items)
         for h, labels in sorted(fb.items()):
             line += f"  代わり: {h:02d}Z" + ("" if len(labels) == 2 else f"({' '.join(labels)} only)")
         lines.append(line)
@@ -170,19 +187,32 @@ def main(argv=None):
     print("\n".join(l1))
     print(f"## forecast snapshots (UTC, {24 // SLOT_HOURS} slots/day x {len(config.MODELS)} models, "
           f"slots newer than {SLOT_DELAY_HOURS}h ago not expected yet)")
-    l2, p2 = check_snapshots(args.days, now, args.snapshot_dir)
+    levels: dict[str, str] = {}
+    l2, p2 = check_snapshots(args.days, now, args.snapshot_dir, levels=levels)
     print("\n".join(l2))
     print(f"## ensemble members + plugin confidence (UTC, 00Z run; today's expected only after {ENSEMBLE_EXPECT_AFTER_HOUR}Z)")
-    l3, p3 = check_ensemble(args.days, now)
+    l3, p3 = check_ensemble(args.days, now, levels=levels)
     print("\n".join(l3))
     problems = p1 + p2 + p3
-    if problems:
-        print(f"\n!! {len(problems)} problem(s):")
-        for p in problems:
+    fails, warns = split_levels(problems, levels)
+    if warns:
+        print(f"\n注意 (WARN): {len(warns)} gap(s) backfilled or covered by a fallback run (not a failure):")
+        for p in warns:
+            print("  ", p)
+    if fails:
+        print(f"\n!! 失敗 (FAIL): {len(fails)} problem(s) with no backfill or fallback:")
+        for p in fails:
             print("  ", p)
         return 1
-    print("\nOK: no gaps")
+    print("\nOK: no gaps" if not warns else "\nOK: no failures (warnings only)")
     return 0
+
+
+def split_levels(problems: list[str], levels: dict[str, str]) -> tuple[list[str], list[str]]:
+    """抜け → (失敗, 注意)。区分の無い抜け (アメダスなど) は失敗。"""
+    fails = [p for p in problems if levels.get(p, FAIL) == FAIL]
+    warns = [p for p in problems if levels.get(p, FAIL) == WARN]
+    return fails, warns
 
 
 if __name__ == "__main__":
