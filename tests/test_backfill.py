@@ -198,6 +198,16 @@ def test_workflow_collect_cron_is_hourly_and_if_matches():
     assert "*/3" not in wf
 
 
+def test_workflow_collects_on_the_gap_check_run_too():
+    """欠損チェックの回 (50 0) でも収集ジョブが動く (2026-12-16 本人の決定)。"""
+    wf = (REPO / ".github" / "workflows" / "collect.yml").read_text(encoding="utf-8")
+    ifs = re.findall(r"^    if: (.+)$", wf, flags=re.M)      # ジョブの条件 (収集, 欠損チェック)
+    assert len(ifs) == 2
+    assert "'20 * * * *'" in ifs[0] and "'50 0 * * *'" in ifs[0]
+    assert "'20 * * * *'" not in ifs[1] and "'50 0 * * *'" in ifs[1]
+    assert "cancel-in-progress: false" in wf
+
+
 def test_workflow_backfill_step_is_after_collectors_and_before_commit():
     wf = (REPO / ".github" / "workflows" / "collect.yml").read_text(encoding="utf-8")
     i_conf = wf.index("python -m backtest.plugin_confidence_snapshot")
