@@ -27,6 +27,7 @@ on:
   schedule:
     - cron: "20 * * * *"     # 収集: 毎時 20 分 UTC (正時直後の混雑を避ける)
     - cron: "50 0 * * *"     # 欠損チェックと収集: 毎日 00:50 UTC
+    - cron: "7,37 11-15 * * *"   # 00Z ENS の公開の窓 (約 11〜15Z) に起動を足す (2026-12-20 案2)。取得済みは取らないので二重には保存しない
   workflow_dispatch:
     inputs:
       ensemble_run_hours:
@@ -45,7 +46,7 @@ jobs:
   collect:
     # 欠損チェックの回 (50 0) でも収集する (2026-12-16 本人の決定: 起動が少なく、収集の機会を 1 日 1 回増やすため)。
     # 取得済みのファイルは取らないので、同じ時刻に収集の回と重なっても二重には保存しない。check ジョブとは並んで走る (収集の結果を待たない)。
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 * * * *' || github.event.schedule == '50 0 * * *'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 * * * *' || github.event.schedule == '50 0 * * *' || github.event.schedule == '7,37 11-15 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
