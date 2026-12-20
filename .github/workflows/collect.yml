@@ -8,7 +8,10 @@ name: collect
 #   起動が増えても Open-Meteo への予報リクエストは増えない (増えるのはメタデータと JMA の latest_time.txt だけ)。
 # - 系統3 はメタデータの最新ランが 00Z で未保存のときだけ取る (00Z ENS の公開は記録上 10:38〜13:20Z → 公開後の毎時のジョブが取る)。
 #   起動がその窓 (約 11〜15Z) に当たらない日が続いた (12/4〜) ため、--fallback-latest で、その日 (UTC) の分が未保存なら
-#   最新の 06/12/18Z を「代わり」として 1 日 1 つ保存する (別物。評価に使うかは未決定。check_collection では 00Z の抜けのまま数え、区分は「注意」で失敗にしない)。
+#   最新の 06/12/18Z を「代わり」として 1 日 1 つ保存する (別物。check_collection では 00Z の抜けのまま数え、区分は「注意」で失敗にしない。
+#   2026-12-20 本人の決定: 確信度の較正では代わりの日も印つきで数えてよい。backtest/calibration_days.py)。
+# - 系統3 のメタデータは時間切れ 60 秒・計 3 回 (30 秒・60 秒空ける)。だめならその回の系統3 の段だけ止め、
+#   data/snapshots/collect_stops/ に記録する (2026-12-20 案1)。ほかの段は continue-on-error で続く。
 #   本体 (ktakemaru/yamabiyori main) は読み取り専用で checkout し、ライブラリとして import するだけ (push しない)。
 # - cron は数分〜数十分遅れる・落とされる前提: アメダスは保持窓 (約8日) 内の未取得分を毎回全部取るので遅れても埋まる。
 #   スナップショットは「実行時刻-3h を含む 6h スロット」を取るので、遅れてもスロットは変わらない (1 スロットに最大 6 回の機会)。
@@ -24,6 +27,7 @@ on:
   schedule:
     - cron: "20 * * * *"     # 収集: 毎時 20 分 UTC (正時直後の混雑を避ける)
     - cron: "50 0 * * *"     # 欠損チェックと収集: 毎日 00:50 UTC
+    - cron: "7,37 11-15 * * *"   # 00Z ENS の公開の窓 (約 11〜15Z) に起動を足す (2026-12-20 案2)。取得済みは取らないので二重には保存しない
   workflow_dispatch:
     inputs:
       ensemble_run_hours:
@@ -42,7 +46,7 @@ jobs:
   collect:
     # 欠損チェックの回 (50 0) でも収集する (2026-12-16 本人の決定: 起動が少なく、収集の機会を 1 日 1 回増やすため)。
     # 取得済みのファイルは取らないので、同じ時刻に収集の回と重なっても二重には保存しない。check ジョブとは並んで走る (収集の結果を待たない)。
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 * * * *' || github.event.schedule == '50 0 * * *'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 * * * *' || github.event.schedule == '50 0 * * *' || github.event.schedule == '7,37 11-15 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

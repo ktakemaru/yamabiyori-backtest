@@ -37,7 +37,8 @@ import requests
 
 from . import config
 from . import collect_ensemble
-from .collect_ensemble import ENSEMBLE_URL, FALLBACK_NOTE, RUN_HOURS, fetch_meta, get_with_rate_limit_retry, run_from_meta, save_gz, saved_run_hours
+from .collect_ensemble import (ENSEMBLE_URL, FALLBACK_NOTE, RUN_HOURS, fetch_meta, get_with_rate_limit_retry, record_stop,
+                               run_from_meta, save_gz, saved_run_hours, stop_dir_for)
 
 log = logging.getLogger(__name__)
 
@@ -134,7 +135,8 @@ def snapshot(plugin_dir: Path = DEFAULT_PLUGIN_DIR, sites=None, session: request
     meta = fetch_meta(session)
     run = run or run_from_meta(meta)
     if run is None:
-        raise RuntimeError(f"metadata unavailable: {meta}")
+        p = record_stop("confidence", meta, datetime.now(timezone.utc), stop_dir_for(snapshot_dir))
+        raise RuntimeError(f"metadata unavailable: {meta} (stopped the confidence step; recorded in {p})")
     fallback = False
     if run.hour not in (run_hours or RUN_HOURS):
         if not fallback_latest:

@@ -5,7 +5,7 @@ import gzip
 import json
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import polars as pl
@@ -86,7 +86,7 @@ def test_collect_saves_envelope_for_target_run(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not (PLUGIN_DIR / "mountain_weather_detail.py").exists(), reason="plugin checkout not present")
-def test_plugin_confidence_reproduces_snapshot_without_touching_plugin_dir(tmp_path):
+def test_plugin_confidence_reproduces_snapshot_without_touching_plugin_dir(tmp_path, monkeypatch):
     fx = load_fixture("plugin_confidence_karamatsu_2026-09-18T06Z.json.gz")
     before_pyc = set((PLUGIN_DIR / "__pycache__").glob("*")) if (PLUGIN_DIR / "__pycache__").exists() else set()
     before_cache = set((PLUGIN_DIR / "cache").glob("ensemble_*")) if (PLUGIN_DIR / "cache").exists() else set()
@@ -95,16 +95,27 @@ def test_plugin_confidence_reproduces_snapshot_without_touching_plugin_dir(tmp_p
     store = {}
     s = FakeSession({"v1/ensemble": fx["ensemble_body"]})
     detail.fetch_ensemble = pcs.make_nocache_fetch(s, detail, store)
+    # 本体の cutoff は date.today() で決まるので、「今日」をフィクスチャを記録した日 (today_local) に固定する
+    # (2026-12-20 本人の承認。固定しないと日が過ぎて比べる日が無くなり、コードによらず落ちていた)。本体のファイルは変えない。
+    recorded = date.fromisoformat(fx["today_local"])
+
+    class RecordedDay(date):
+        @classmethod
+        def today(cls):
+            return recorded
+
+    monkeypatch.setattr(detail, "date", RecordedDay)
     mtn = fx["mountain"]
     hpa = core.nearest_pressure_level(mtn["elevation_m"])
     assert hpa == fx["pressure_level_hpa"]
     out = detail.compute_ensemble_confidence_by_day(mtn["lat"], mtn["lon"], fx["cloud_var"], fx["temp_var"], fx["daily_sunrise"])
     assert store["request"]["hourly"] == fx["ensemble_request"]["hourly"] and store["request"]["timezone"] == "Asia/Tokyo"
-    # 同じ入力 → 同じ出力 (cutoff は date.today() 依存なので、記録時点以降の日だけ比べる)。
+    # 同じ入力 → 同じ出力。「今日」を記録した日に固定したので、記録した日はすべて出る (どの日も比べる)。
     # フィクスチャは本体 a65656e (R8 前, ENSEMBLE_PRECIP_WET_THRESHOLD_MM=0.1) で記録した。閾値が変わった本体では
     # precip 系の値だけ変わるので、閾値が一致するときは全項目、違うときは閾値に依存しない項目だけを比べる。
     common = [d for d in fx["confidence_by_day"] if d in out]
     assert common, "no overlapping days (fixture too old for CONFIDENCE_MIN_DAYS_OUT cutoff?)"
+    assert sorted(out) == sorted(fx["confidence_by_day"]), (sorted(out), sorted(fx["confidence_by_day"]))
     same_threshold = detail.ENSEMBLE_PRECIP_WET_THRESHOLD_MM == fx["plugin_constants"]["ENSEMBLE_PRECIP_WET_THRESHOLD_MM"]
     keys = None if same_threshold else ["cloud_confidence", "temp_confidence", "cloud_pct", "precip_mm"]
     for d in common:

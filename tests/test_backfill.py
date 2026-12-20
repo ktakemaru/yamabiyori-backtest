@@ -192,8 +192,9 @@ def test_check_collection_labels_gaps_but_still_counts_them(dirs):
 def test_workflow_collect_cron_is_hourly_and_if_matches():
     wf = (REPO / ".github" / "workflows" / "collect.yml").read_text(encoding="utf-8")
     crons = re.findall(r'- cron: "([^"]+)"', wf)
-    assert crons == ["20 * * * *", "50 0 * * *"]
+    assert crons == ["20 * * * *", "50 0 * * *", "7,37 11-15 * * *"]   # 3 つ目は 00Z ENS の公開の窓 (2026-12-20 本人の承認)
     assert "github.event.schedule == '20 * * * *'" in wf      # 収集ジョブ
+    assert "github.event.schedule == '7,37 11-15 * * *'" in wf   # 収集ジョブ (00Z ENS の窓)
     assert "github.event.schedule == '50 0 * * *'" in wf      # 欠損チェック (変えない)
     assert "*/3" not in wf
 

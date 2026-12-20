@@ -13,7 +13,11 @@ Forecast API と違いラン単位で保存するので、ファイルからリ�
 代わりのラン (--fallback-latest。2026-12-11 追加。docs/api-findings.md §11.6): 定期実行が 00Z の窓 (公開の約 11Z〜次の 06Z の
 公開の約 15Z) に当たらない日が続いたため、最新ランが 00Z でなく、そのランの初期時刻の日付 (UTC) の分がまだ 1 つも
 保存されていなければ、そのラン (06/12/18Z) を「代わり」として保存する (1 日 1 つまで。中身に "fallback": true)。
-00Z はこれまでどおり先に取る。引数なしの動きは変えない。評価に使うかは未決定。
+00Z はこれまでどおり先に取る。引数なしの動きは変えない。2026-12-20 本人の決定: 確信度の較正では、00Z が無い日は代わりも
+数えてよい (代わりの日は印を付けて区別する。backtest/calibration_days.py)。
+
+メタデータの取得 (2026-12-20 案1): 時間切れ 60 秒、取れなければ 30 秒・60 秒を空けて計 3 回。それでもだめならその回の
+この段を止め、data/snapshots/collect_stops/<年-月>.jsonl に記録する (ほかの段はワークフローの continue-on-error で続く)。
 
 内容: 5 地点 (config.SITES。2026-12-12 に唐松岳・赤岳・安達太良山を本体 MOUNTAINS の座標にそろえた。それより前の唐松岳は
 白馬岳の近くの点だったが、0.25° 格子では新しい点と同じセル。docs/site-coordinates-change-20261212.md) × VARS × 51 列 × 3 時間刻み (temporal_resolution=native;
@@ -75,12 +79,44 @@ def build_params(sites=None) -> dict:
     }
 
 
+META_TIMEOUT_SECONDS = 60      # メタデータの取得の時間切れ (2026-12-20 案1。もとは 30。12/17 11:04Z に Read timed out (30) で ensemble の段が止まった)
+META_RETRY_WAITS = (30, 60)    # 取れなかったら、この秒数を空けて取り直す (計 3 回。2026-12-20 案1)
+_sleep = time.sleep            # テストで差し替える
+
+
 def fetch_meta(session: requests.Session) -> dict:
-    try:
-        r = session.get(META_URL.format(model=META_MODEL), timeout=30)
-        return r.json() if r.status_code == 200 else {"error": True, "status": r.status_code, "body": r.text[:200]}
-    except (requests.RequestException, ValueError) as e:
-        return {"error": True, "reason": str(e)}
+    """メタデータ (meta.json)。時間切れ・HTTP エラー・JSON でない応答は、META_RETRY_WAITS の間を空けて取り直す。
+    それでも取れなければ {"error": True, ..., "attempts": 回数} を返す (呼ぶ側がその段を止め、record_stop で記録する)。"""
+    res = {}
+    for i in range(len(META_RETRY_WAITS) + 1):
+        try:
+            r = session.get(META_URL.format(model=META_MODEL), timeout=META_TIMEOUT_SECONDS)
+            if r.status_code == 200:
+                return r.json()
+            res = {"error": True, "status": r.status_code, "body": r.text[:200]}
+        except (requests.RequestException, ValueError) as e:
+            res = {"error": True, "reason": str(e)}
+        if i < len(META_RETRY_WAITS):
+            log.warning("metadata unavailable (%s); retry in %ds (%d/%d)", res, META_RETRY_WAITS[i], i + 1, len(META_RETRY_WAITS))
+            _sleep(META_RETRY_WAITS[i])
+    return {**res, "attempts": len(META_RETRY_WAITS) + 1}
+
+
+def stop_dir_for(snapshot_dir: Path) -> Path:
+    """段を止めた記録の置き場 (data/snapshots/collect_stops。ワークフローの git add data/snapshots でコミットされる)。"""
+    return Path(snapshot_dir).parent / "collect_stops"
+
+
+def record_stop(step: str, meta: dict, now: datetime, stop_dir: Path) -> Path:
+    """メタデータが取れずにその回の段 (ensemble・confidence) を止めたことを、月ごとの JSON Lines に 1 行残す。
+    ほかの段 (アメダス・スナップショット・補い) はワークフローの continue-on-error で続く。"""
+    stop_dir.mkdir(parents=True, exist_ok=True)
+    p = stop_dir / f"{now:%Y-%m}.jsonl"
+    rec = {"at": now.astimezone(timezone.utc).isoformat(timespec="seconds"), "step": step, "why": "metadata unavailable",
+           "attempts": meta.get("attempts"), "detail": {k: v for k, v in meta.items() if k in ("status", "reason", "body")}}
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return p
 
 
 RATE_LIMIT_WAIT_SECONDS = 65   # 無料枠の分当たり上限 (600 call) は固定 1 分窓なので、429 なら次の窓まで待つ
@@ -164,7 +200,8 @@ def collect(session: requests.Session = None, run_hours=None, snapshot_dir: Path
     meta = fetch_meta(session)
     run = run_from_meta(meta)
     if run is None:
-        raise RuntimeError(f"metadata unavailable: {meta}")
+        p = record_stop("ensemble", meta, now, stop_dir_for(snapshot_dir))
+        raise RuntimeError(f"metadata unavailable: {meta} (stopped the ensemble step; recorded in {p})")
     fallback = False
     if run.hour not in run_hours:
         if not fallback_latest:
