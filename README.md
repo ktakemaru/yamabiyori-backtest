@@ -25,7 +25,7 @@
 
 | # | 項目 | 再開の目安 | 揃うべきデータ | 回すもの |
 |---|---|---|---|---|
-| 1 | **確信度スコアの較正** (本体 `compute_ensemble_confidence_by_day` の cloud/precip/temp 確信度と実況の関係; 0〜40pt / 0〜8°C の暫定閾値の再調整) | 蓄積 3〜6 か月 → **2027 年初** | `data/snapshots/ensemble/<日>/00Z_*_members.json.gz` と `data/snapshots/plugin_confidence/<日>/00Z.json.gz` が 90 日分以上 + 同期間のアメダス (`data/obs/amedas/`)、富士山頂は 7〜8 月の日照だけなので夏を 1 回含むと良い | 未作成。`parse_single_runs.py` に倣って members → long Parquet (site, run, valid_time, variable, member, value) を作り、`skill.py` の AUC/Brier で「スプレッド (or wet_fraction) が小さいほど当たるか」を lead 別に。plugin_confidence の出力は **本体の版が混ざる** (v1.3.0 a65656e/d8d44cf → v1.4.0 87c9c3c (R8, 2026-09-19: 確信度の precip 系が変わる) → v1.5.0 7c9e8f6 (R1: 確信度には影響なし)) ので、`python -m backtest.confidence_by_hash summary` で版を確認し、**較正対象は v1.5.0 以降 (7c9e8f6〜) の出力**とする。それ以前の分は `confidence_by_hash recompute --plugin-dir <較正対象の版の checkout>` で保存済み入力から再計算して揃える (スナップショットに入力の生レスポンスが入っている) |
+| 1 | **確信度スコアの較正** (本体 `compute_ensemble_confidence_by_day` の cloud/precip/temp 確信度と実況の関係; 0〜40pt / 0〜8°C の暫定閾値の再調整) | 蓄積 3〜6 か月 → **2027 年初** | `data/snapshots/ensemble/<日>/00Z_*_members.json.gz` と `data/snapshots/plugin_confidence/<日>/00Z.json.gz` が 90 日分以上 (00Z の無い日は代わりの 06/12/18Z も印つきで数える。日数は `python -m backtest.calibration_days`) + 同期間のアメダス (`data/obs/amedas/`)、富士山頂は 7〜8 月の日照だけなので夏を 1 回含むと良い | 未作成。`parse_single_runs.py` に倣って members → long Parquet (site, run, valid_time, variable, member, value) を作り、`skill.py` の AUC/Brier で「スプレッド (or wet_fraction) が小さいほど当たるか」を lead 別に。plugin_confidence の出力は **本体の版が混ざる** (v1.3.0 a65656e/d8d44cf → v1.4.0 87c9c3c (R8, 2026-09-19: 確信度の precip 系が変わる) → v1.5.0 7c9e8f6 (R1: 確信度には影響なし)) ので、`python -m backtest.confidence_by_hash summary` で版を確認し、**較正対象は v1.5.0 以降 (7c9e8f6〜) の出力**とする。それ以前の分は `confidence_by_hash recompute --plugin-dir <較正対象の版の checkout>` で保存済み入力から再計算して揃える (スナップショットに入力の生レスポンスが入っている) |
 | 2 | **寒候期の検証** (RH 由来の山頂雲量が冬型の下層雲・筋状雲でも順序性を保つか; R6) | 次の冬 → **2027 年 3 月** | `data/snapshots/forecast/` の 2026-12〜2027-02 (気圧面 7 面付き) + 同期間のアメダス日照 (`data/obs/amedas/`; 富士山頂は冬に日照無し) | `python -m backtest.parse_single_runs` の Forecast スナップショット版が必要 (スナップショットはラン混在なので lead は `fetched_at` 基準の近似; api-findings §10.1) → `trackb_eval.py` の `lead_day_pairs` / `report` を季節フィルタ付きで。Track A 側は `python -m backtest.tracka_eval` をそのまま (Previous Runs を `python -m backtest.fetch_previous_runs --start 2026-10-01 --end 2027-03-31` で追加取得してから)。**R1 の冬の評価手順 (lead の 2 通りの数え方 = R11 を含む) と、短いリードでの暫定結果は [docs/r1-winter-provisional.md](docs/r1-winter-provisional.md) §4** |
 | 3 | **層別雲量 (low/mid/high) の通年評価** (本体の雲海判定・層別表示に精度の裏付けを付ける) | Forecast スナップショット 1 年 → **2027 年 9 月** | `data/snapshots/forecast/` 12 か月 (`cloud_cover_low/mid/high` + 7 面) + アメダス日照 12 か月 | 未作成。#2 のスナップショット→Parquet 変換を流用し、`trackb_eval.discrimination_table` を predictor = cloud_cover_low/mid/high/at_summit で。雲海は「山頂晴れ × 麓曇り」の同時分割表 (麓アメダス日照 + 山頂は富士山頂日照 or ひまわり) |
 | 4 | **夜間検証** (夜明け前の雲海判定・星空; R7) | 未着手・データ源から | ひまわり赤外 (雲頂温度) を実況にする。JMA の ひまわり画像 (`www.jma.go.jp/bosai/himawari/`) は PNG タイルで数値でない → NICT ひまわりアーカイブ (gridded, 要確認) か気象庁の配信を Phase 0 と同じ手順で実測してから | 未作成。まず `probe/` に Phase 0 と同じプローブを書き、api-findings に §12 として事実だけ記録。実況が取れると分かってから収集系統 4 を Phase 2 の型で追加 |
@@ -34,7 +34,7 @@
 その他の小さい待ち:
 - R4 (富士山 RH の乾きバイアス): 富士山の湿度・気圧は毎日貯まっている (`data/obs/amedas/`)。晴天日が 20 日分以上入ったら `trackb_eval.fuji_rh_table` を再実行。
 - lead 14 日 / 12Z ラン: 意図的に未取得 (findings §4.4)。必要なら `python -m backtest.fetch_single_runs --hours 12`。
-- 本体側の変更は 2026-09-19 に R8 (v1.4.0, 87c9c3c) と R1 (v1.5.0, 7c9e8f6) を反映済み。`plugin_confidence` スナップショットは hash・version・定数を envelope に持ち、`backtest/confidence_by_hash.py` (summary / crosshash / recompute) で版別に追える。同じ対象日の版差を予報差と分けて見るには recompute (保存済み入力で再計算)。
+- 本体側の変更は 2026-09-19 に R8 (v1.4.0, 87c9c3c) と R1 (v1.5.0, 7c9e8f6)、2026-09-23 に R12 (v1.6.0) を反映済み。`plugin_confidence` スナップショットは hash・version・定数を envelope に持ち、`backtest/confidence_by_hash.py` (summary / crosshash / recompute) で版別に追える。同じ対象日の版差を予報差と分けて見るには recompute (保存済み入力で再計算)。
 
 
 ## セットアップ (Windows, Python 3.13 で確認)
@@ -81,14 +81,15 @@ py -3.13 -m venv venv
 `.github/workflows/collect.yml` が 1 時間ごと (`20 * * * *` UTC; 2026-12 までは 3 時間ごと) に 3 系統を収集してコミットする
 (GitHub の定期実行が落とされる回が多いため、起動の機会を増やした。取得済みは取らないので予報のリクエストは増えない)。
 毎日 00:50 UTC の欠損チェックの回でも収集する (2026-12-16 から。起動の機会を 1 日 1 回増やすため)。
+00Z の ENS が公開される 11〜15 時 UTC は、毎時 7 分・37 分にも起動する (2026-12-20 から)。
 
 | 系統 | 取得元 | 保存先 | 補足 |
 |---|---|---|---|
 | 1 アメダス実況 | `jma.go.jp/bosai/amedas/data/map/<正時>.json` | `data/obs/amedas/<JST日>.json.gz` | 13 観測所 × 7 要素 (`config.AMEDAS_STATIONS/ELEMENTS`) だけ抽出。約 8 日で 404 になるので、毎回「保持窓内の未取得正時」を全部取る (失敗しても次回で埋まる) |
 | 2 予報スナップショット | `api.open-meteo.com/v1/forecast` | `data/snapshots/forecast/<UTC日>/<HH>Z_<model>.json.gz` | 5 地点 × 2 モデル、16 日先、`cloud_cover_low/mid/high` 入り、生レスポンスのまま。6 時間スロット (実行時刻 −3h を含む境界) |
-| 3a アンサンブル全メンバー | `ensemble-api.open-meteo.com/v1/ensemble` (ecmwf_ifs025, 50+1 列) | `data/snapshots/ensemble/<ラン日>/<HH>Z_ecmwf_ifs025_members.json.gz` | **00Z ランのみ (日次)**。5 地点 × 22 変数 (雲量 全/低/中/高、降水、気温、925/850/700/600hPa の雲量/RH/気温/GPH) × 3 時間刻み × 16 日、生値のまま (スプレッドは後で計算)。約 0.7MB/日 |
+| 3a アンサンブル全メンバー | `ensemble-api.open-meteo.com/v1/ensemble` (ecmwf_ifs025, 50+1 列) | `data/snapshots/ensemble/<ラン日>/<HH>Z_ecmwf_ifs025_members.json.gz` | **00Z ラン (日次)**。起動したときの最新ランが 00Z でなく、その日 (UTC) の分が未保存なら、その最新ラン (06/12/18Z) を「代わり」として 1 日 1 つ保存する (`--fallback-latest`。欠損チェックでは 00Z の抜けのまま数え、区分は「注意」)。5 地点 × 22 変数 (雲量 全/低/中/高、降水、気温、925/850/700/600hPa の雲量/RH/気温/GPH) × 3 時間刻み × 16 日、生値のまま (スプレッドは後で計算)。約 0.7MB/日 |
 | 2' 抜けた写しの補い (別物) | `single-runs-api.open-meteo.com/v1/forecast` (初期時刻 = スロット時刻のラン) | `data/snapshots/forecast_backfill/<UTC日>/<HH>Z_<model>.json.gz` (ラン無しは `<HH>Z_<model>.unavailable.json`) | 直近 7 日の抜けを 1 回に最大 4 件 (`backfill_forecast_snapshot.py` の仮の値)。**Forecast API の写しの代わりではない** (1 ランだけ・900/800hPa と降水確率なし)。評価には使わず、`check_collection` でも抜けのまま数える (表示に `MISSING[backfilled/unavailable/pending]` を添える。補い済みは「注意」で失敗にしない。2026-12-13) |
-| 3b 本体の確信度スコア | 本体 (`ktakemaru/yamabiyori` main) をライブラリとして import | `data/snapshots/plugin_confidence/<ラン日>/<HH>Z.json.gz` | 本体の `compute_ensemble_confidence_by_day()` を 5 座について本体と同じ引数で呼び、**本体の git hash** と入力生レスポンス・出力を保存。本体は読み取り専用 (`dont_write_bytecode`、`fetch_ensemble` をプロセス内でキャッシュ無し版に差し替え) |
+| 3b 本体の確信度スコア | 本体 (`ktakemaru/yamabiyori` main) をライブラリとして import | `data/snapshots/plugin_confidence/<ラン日>/<HH>Z.json.gz` | 00Z が無い日の「代わり」は 3a と同じ決まり。本体の `compute_ensemble_confidence_by_day()` を 5 座について本体と同じ引数で呼び、**本体の git hash** と入力生レスポンス・出力を保存。本体は読み取り専用 (`dont_write_bytecode`、`fetch_ensemble` をプロセス内でキャッシュ無し版に差し替え) |
 
 ローカルでも同じコマンドで動く:
 
@@ -170,7 +171,7 @@ Forecast API のレスポンスにはランの初期時刻が無いので、`fet
 - `mos/`: 補正の純粋関数 (`parse_table_set` / `select_table` / `calibrate` など)。I/O なし。現在 `mos.MOS_VERSION = "0.2.0"` (schema 1 と 2 を読める)。
 - `mos_tables/r1-summit-cloud-sunny.json`: R1 の表 (新形式, schema v1, `min_mos_version` 0.1.0 = 本体 v1.5.0 と同じ値)。`python -m backtest.mos_export` で parquet から作り直す
   (既存の `docs/cloud-calibration-table.json` と数値が一致しなければ止まる)。
-- `mos_tables/r1-summit-cloud-sunny-msm7.json`: R12 の修正候補 (schema v2, `min_mos_version` 0.2.0)。MSM の d1-2 行だけ 7 面で学習し直し、他の行は上の表を複写
+- `mos_tables/r1-summit-cloud-sunny-msm7.json`: R12 の修正版 (schema v2, `min_mos_version` 0.2.0)。本体 v1.6.0 (2026-09-23) がこの表の値を使っている。MSM の d1-2 行だけ 7 面で学習し直し、他の行は上の表を複写
   (各行に学習データ源・面・正規化の基準値を記録)。`python -m backtest.r12_msm_retrain export`。評価は [docs/r12-msm-retrain.md](docs/r12-msm-retrain.md)。
 - `tests/test_mos.py` (単体)、`tests/test_mos_equivalence.py` (本体 v1.5.0 = `52d3d2a` を `git show` で一時フォルダに取り出して、同一入力で同一出力になることを確認。本体・当該コミットが無ければ skip)。
 
