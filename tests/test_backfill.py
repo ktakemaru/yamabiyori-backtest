@@ -218,3 +218,21 @@ def test_workflow_backfill_step_is_after_collectors_and_before_commit():
     step = wf[wf.rindex("- name:", 0, i_back):i_back]
     assert "continue-on-error: true" in step and "timeout-minutes:" in step
     assert "git add data/obs data/snapshots" in wf   # data/snapshots/forecast_backfill を含む
+
+
+def test_workflow_never_embeds_inputs_in_run_scripts():
+    """手動起動の値を run: の文に直接埋め込まない (命令の紛れ込みを防ぐ)。環境変数で渡し、引用して使う。"""
+    wf = (REPO / ".github" / "workflows" / "collect.yml").read_text(encoding="utf-8")
+    lines = [l.strip() for l in wf.splitlines() if re.search(r"\$\{\{[^}]*(inputs\.|github\.event\.inputs)", l)]
+    assert lines == ["ENSEMBLE_RUN_HOURS: ${{ inputs.ensemble_run_hours || '0' }}"]
+    assert wf.count('--run-hours "$ENSEMBLE_RUN_HOURS"') == 2
+
+
+def test_workflow_checks_run_hours_before_anything_else():
+    wf = (REPO / ".github" / "workflows" / "collect.yml").read_text(encoding="utf-8")
+    assert wf.index("name: Check inputs") < wf.index("uses: actions/checkout")
+    pattern = re.search(r"pattern='([^']+)'", wf).group(1)
+    for ok in ("0", "12", "0,12", "0,6,12,18", "23"):
+        assert re.fullmatch(pattern, ok), ok
+    for bad in ("", "24", "0,", ",0", "0, 12", "-1", "0;ls", '0"; ls; "', "$(ls)", "0\nls", "`ls`"):
+        assert not re.fullmatch(pattern, bad), bad
