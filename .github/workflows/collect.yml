@@ -31,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       ensemble_run_hours:
-        description: "系統3 で保存対象にするラン初期時刻 (UTC, カンマ区切り)。手動確認用。既定 0"
+        description: "系統3 で保存対象にするラン初期時刻 (UTC, カンマ区切り。0〜23 の数字とカンマだけ、空白なし)。手動確認用。既定 0"
         default: "0"
         required: false
 
@@ -49,7 +49,19 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 * * * *' || github.event.schedule == '50 0 * * *' || github.event.schedule == '7,37 11-15 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # 手動起動の値は、run: の文に直接埋め込まない (命令を紛れ込ませられるため)。環境変数で渡し、run: では "$ENSEMBLE_RUN_HOURS" と引用して使う。
+      ENSEMBLE_RUN_HOURS: ${{ inputs.ensemble_run_hours || '0' }}
     steps:
+      # 0〜23 の数字とカンマだけを通す。ほかの文字があれば、何も取らずにここで止める。定期実行ではいつも 0。
+      - name: Check inputs
+        run: |
+          pattern='^([0-9]|1[0-9]|2[0-3])(,([0-9]|1[0-9]|2[0-3]))*$'
+          if [[ ! "$ENSEMBLE_RUN_HOURS" =~ $pattern ]]; then
+            echo "ensemble_run_hours must be comma-separated hours 0-23 (example: 0,12)"
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
@@ -82,7 +94,7 @@ jobs:
       - name: Collect ECMWF ensemble members (system 3)
         id: ensemble
         continue-on-error: true
-        run: python -m backtest.collect_ensemble --run-hours "${{ inputs.ensemble_run_hours || '0' }}" --fallback-latest
+        run: python -m backtest.collect_ensemble --run-hours "$ENSEMBLE_RUN_HOURS" --fallback-latest
 
       - name: Snapshot plugin confidence score (system 3, plugin imported read-only)
         id: confidence
@@ -90,7 +102,7 @@ jobs:
         env:
           TZ: Asia/Tokyo                      # 本体の date.today() を日本時間に揃える
           YAMABIYORI_PLUGIN_DIR: ${{ github.workspace }}/plugin
-        run: python -m backtest.plugin_confidence_snapshot --run-hours "${{ inputs.ensemble_run_hours || '0' }}" --fallback-latest
+        run: python -m backtest.plugin_confidence_snapshot --run-hours "$ENSEMBLE_RUN_HOURS" --fallback-latest
 
       # 抜けた系統2 のスロットを Single Runs で補う (別の置き場、別物)。失敗してもデータのコミットは止めない。
       # 赤にする条件 (下の Fail の段・check ジョブ) には入れない。
